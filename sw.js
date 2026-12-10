@@ -1,5 +1,5 @@
 /* ViewGPX — service worker : fonctionnement hors ligne */
-const VERSION = "viewgpx-v1.0";
+const VERSION = "viewgpx-v1.2";
 const SHELL = VERSION + "-shell";
 const TILES = "viewgpx-tiles";          // tuiles déjà consultées (limité, conservé entre versions)
 const DONNEES = "viewgpx-donnees";      // référentiels RD et PR (dossier donnees/)

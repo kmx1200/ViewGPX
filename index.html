@@ -70,6 +70,7 @@ h2{font-size:13px;margin:18px 0 8px;color:var(--ink2)}
 #over{position:fixed;inset:0;z-index:2000;background:#0b8a83d9;color:#fff;display:none;place-items:center;font-size:24px;font-weight:700;border:6px dashed #fff}
 #over.on{display:grid}
 .pin{width:22px;height:22px;border-radius:50% 50% 50% 0;background:var(--sig);border:3px solid #fff;transform:rotate(-45deg);box-shadow:0 1px 5px #0006}
+.rdl span{position:absolute;left:0;top:0;transform:translate(-50%,-50%);padding:0 6px;font:700 11px/16px system-ui,sans-serif;white-space:nowrap;color:#fff;background:var(--c,#868e96);border:1.5px solid #fff;border-radius:9px;box-shadow:0 1px 3px #0005;text-shadow:0 0 2px #0006}
 .prl span{position:absolute;left:7px;top:-9px;padding:0 4px;font:700 11px/16px system-ui,sans-serif;white-space:nowrap;background:#ffffffe6;border-radius:3px;color:#212529}
 .me{width:16px;height:16px;border-radius:50%;background:#1971c2;border:3px solid #fff;box-shadow:0 0 0 2px #1971c2}
 .wp{width:10px;height:10px;border-radius:2px;border:2px solid #fff;transform:rotate(45deg)}
@@ -167,22 +168,58 @@ h2{font-size:13px;margin:18px 0 8px;color:var(--ink2)}
   var SITES = [["questembert", "Questembert", "#e03131"], ["muzillac", "Muzillac", "#f76707"], ["grand-champ", "Grand-Champ", "#2f9e44"], ["gacilly", "La Gacilly", "#f5c400"], ["vannes", "Vannes", "#1c7ed6"]];
   function siteColor(s) { s = String(s || "").toLowerCase(); for (var i = 0; i < SITES.length; i++) if (s.indexOf(SITES[i][0]) >= 0) return SITES[i][2]; return "#868e96"; }
   $("legend").innerHTML = SITES.map(function (s) { return '<span style="--c:' + s[2] + '">' + s[1] + "</span>"; }).join("");
-  var rdLayer = null, prOn = false, prData = null, prGroup = L.layerGroup().addTo(map);
+  var rdLayer = null, rdData = null, rdLabels = L.layerGroup().addTo(map), prOn = false, prData = null, prGroup = L.layerGroup().addTo(map);
   var on = store.get("layers", { rd: false, pr: false });
   function reorder() { Object.keys(files).forEach(function (k) { if (files[k].shown) files[k].lines.forEach(function (l) { l.bringToFront(); }); }); }
   function syncRd() {
     if (rdLayer) { map.removeLayer(rdLayer); rdLayer = null; }
-    if (!on.rd) return;
+    if (!on.rd) { renderRdLabels(); return; }
     loadJson("donnees/lineaire.json").then(function (fc) {
       if (!on.rd || rdLayer) return;
+      rdData = fc;
       var casing = L.geoJSON(fc, { renderer: cv, interactive: false, style: { color: "#fff", weight: 7, opacity: .7 } });
       var line = L.geoJSON(fc, { renderer: cv, bubblingMouseEvents: false, style: function (f) { return { color: siteColor(f.properties.site), weight: 4, opacity: .95 }; },
         onEachFeature: function (f, l) { var p = f.properties; l.bindPopup("<b>" + esc(shortRoute(p.axe)) + "</b><br>" + esc(p.site || "") + "<br>PR " + esc(p.deb) + " &rarr; " + esc(p.fin)); } });
       rdLayer = L.layerGroup([casing, line]).addTo(map);
       casing.eachLayer(function (l) { l.bringToBack(); });
       reorder();
+      renderRdLabels();
     }).catch(function () { toast("Référentiel RD indisponible : connexion nécessaire au premier chargement."); });
   }
+  /* Étiquettes des noms de RD (zoom >= 11), répétées le long des tracés visibles */
+  function renderRdLabels() {
+    rdLabels.clearLayers();
+    var z = map.getZoom();
+    if (!on.rd || !rdData || z < 11) return;
+    var b = map.getBounds().pad(.1), n = 0, gap = 380, done = [];
+    function near(pt, txt) { for (var i = 0; i < done.length; i++) if (done[i].t === txt && Math.abs(done[i].p.x - pt.x) < 160 && Math.abs(done[i].p.y - pt.y) < 160) return true; return false; }
+    rdData.features.forEach(function (f) {
+      var g = f.geometry; if (!g || n >= 300) return;
+      var parts = g.type === "MultiLineString" ? g.coordinates : g.type === "LineString" ? [g.coordinates] : [];
+      var txt = shortRoute(f.properties.axe), col = siteColor(f.properties.site);
+      parts.forEach(function (cs) {
+        var acc = gap / 2, prev = null;
+        cs.forEach(function (c) {
+          var ll = L.latLng(c[1], c[0]), p = map.project(ll, z), q = prev;
+          prev = { p: p, v: b.contains(ll) };
+          if (!q) return;
+          var d = q.p.distanceTo(p);
+          if (!d) return;
+          while (acc <= d) {
+            var t = acc / d, pt = L.point(q.p.x + (p.x - q.p.x) * t, q.p.y + (p.y - q.p.y) * t);
+            var pos = map.unproject(pt, z);
+            if (b.contains(pos) && !near(pt, txt) && n < 300) {
+              done.push({ t: txt, p: pt }); n++;
+              L.marker(pos, { interactive: false, keyboard: false, icon: L.divIcon({ className: "rdl", html: '<span style="--c:' + col + '">' + esc(txt) + "</span>", iconSize: [0, 0] }) }).addTo(rdLabels);
+            }
+            acc += gap;
+          }
+          acc -= d;
+        });
+      });
+    });
+  }
+  map.on("moveend", renderRdLabels);
   function renderPr() {
     prGroup.clearLayers();
     var z = map.getZoom();
