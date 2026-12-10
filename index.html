@@ -70,6 +70,7 @@ h2{font-size:13px;margin:18px 0 8px;color:var(--ink2)}
 #over{position:fixed;inset:0;z-index:2000;background:#0b8a83d9;color:#fff;display:none;place-items:center;font-size:24px;font-weight:700;border:6px dashed #fff}
 #over.on{display:grid}
 .pin{width:22px;height:22px;border-radius:50% 50% 50% 0;background:var(--sig);border:3px solid #fff;transform:rotate(-45deg);box-shadow:0 1px 5px #0006}
+.prtip{font:600 12px/1.35 system-ui,sans-serif;padding:3px 8px;border-radius:6px;color:#212529}.prtip b{font-weight:800}.prtip small{color:#495057;font-weight:500}
 .rdl span{position:absolute;left:0;top:0;transform:translate(-50%,-50%);padding:0 6px;font:700 11px/16px system-ui,sans-serif;white-space:nowrap;color:#fff;background:var(--c,#868e96);border:1.5px solid #fff;border-radius:9px;box-shadow:0 1px 3px #0005;text-shadow:0 0 2px #0006}
 .prl span{position:absolute;left:7px;top:-9px;padding:0 4px;font:700 11px/16px system-ui,sans-serif;white-space:nowrap;background:#ffffffe6;border-radius:3px;color:#212529}
 .me{width:16px;height:16px;border-radius:50%;background:#1971c2;border:3px solid #fff;box-shadow:0 0 0 2px #1971c2}
@@ -168,7 +169,7 @@ h2{font-size:13px;margin:18px 0 8px;color:var(--ink2)}
   var SITES = [["questembert", "Questembert", "#e03131"], ["muzillac", "Muzillac", "#f76707"], ["grand-champ", "Grand-Champ", "#2f9e44"], ["gacilly", "La Gacilly", "#f5c400"], ["vannes", "Vannes", "#1c7ed6"]];
   function siteColor(s) { s = String(s || "").toLowerCase(); for (var i = 0; i < SITES.length; i++) if (s.indexOf(SITES[i][0]) >= 0) return SITES[i][2]; return "#868e96"; }
   $("legend").innerHTML = SITES.map(function (s) { return '<span style="--c:' + s[2] + '">' + s[1] + "</span>"; }).join("");
-  var rdLayer = null, rdData = null, rdLabels = L.layerGroup().addTo(map), prOn = false, prData = null, prGroup = L.layerGroup().addTo(map);
+  var rdLayer = null, rdData = null, rdAxes = null, rdLabels = L.layerGroup().addTo(map), prOn = false, prData = null, prGroup = L.layerGroup().addTo(map);
   var on = store.get("layers", { rd: false, pr: false });
   function reorder() { Object.keys(files).forEach(function (k) { if (files[k].shown) files[k].lines.forEach(function (l) { l.bringToFront(); }); }); }
   function syncRd() {
@@ -177,9 +178,16 @@ h2{font-size:13px;margin:18px 0 8px;color:var(--ink2)}
     loadJson("donnees/lineaire.json").then(function (fc) {
       if (!on.rd || rdLayer) return;
       rdData = fc;
+      qIndex().then(function (idx) { rdAxes = {}; idx.forEach(function (e) { rdAxes[e.axe] = e; }); }).catch(function () {});
       var casing = L.geoJSON(fc, { renderer: cv, interactive: false, style: { color: "#fff", weight: 7, opacity: .7 } });
       var line = L.geoJSON(fc, { renderer: cv, bubblingMouseEvents: false, style: function (f) { return { color: siteColor(f.properties.site), weight: 4, opacity: .95 }; },
-        onEachFeature: function (f, l) { var p = f.properties; l.bindPopup("<b>" + esc(shortRoute(p.axe)) + "</b><br>" + esc(p.site || "") + "<br>PR " + esc(p.deb) + " &rarr; " + esc(p.fin)); } });
+        onEachFeature: function (f, l) {
+          var p = f.properties, base = "<b>" + esc(shortRoute(p.axe)) + "</b><br>" + esc(p.site || "") + "<br>PR " + esc(p.deb) + " &rarr; " + esc(p.fin);
+          l.bindPopup(base);
+          l.bindTooltip(rdTip(f, null), { sticky: true, direction: "top", offset: [0, -8], opacity: .96, className: "prtip" });
+          l.on("mousemove", function (e) { l.setTooltipContent(rdTip(f, e.latlng)); });
+          l.on("click", function (e) { var r = rdPr(f, e.latlng); l.setPopupContent(base + (r ? "<br><b>PR " + esc(r.txt) + "</b> (point cliqué)" : "")); });
+        } });
       rdLayer = L.layerGroup([casing, line]).addTo(map);
       casing.eachLayer(function (l) { l.bringToBack(); });
       reorder();
@@ -332,6 +340,40 @@ h2{font-size:13px;margin:18px 0 8px;color:var(--ink2)}
       rem -= 1000; cur = nx; k++;
     }
     return { lat: cur[1], lon: cur[0], approx: false };
+  }
+  /* ---------- PR dynamique : PR + abscisse sous le curseur (survol d'une RD) ---------- */
+  function chainLen(c) { var t = 0; for (var i = 0; i < c.length - 1; i++) t += d2(c[i], c[i + 1]); return t; }
+  function prCalc(e) {   // par route : tracés continus + position (m) de chaque PR sur ces tracés, mis en cache
+    if (e._pc) return e._pc;
+    var cn = e.b.getCenter(), o = { lon0: cn.lng, lat0: cn.lat, kx: 111320 * Math.cos(cn.lat * Math.PI / 180), ky: 110574 };
+    function xy(q) { return { x: (q[0] - o.lon0) * o.kx, y: (q[1] - o.lat0) * o.ky }; }
+    var chains = buildChains(e, o).map(function (c) {
+      var pts = [];
+      e.prs.forEach(function (q) { var n = parseInt(q[3], 10); if (isNaN(n) || String(n) !== String(q[3])) return; var pj = projectOn(c, xy(q)); if (pj.d < 80) pts.push({ n: n, s: pj.s }); });
+      pts.sort(function (a, b) { return a.s - b.s; });
+      var up = 0, dn = 0; for (var i = 0; i < pts.length - 1; i++) { if (pts[i + 1].n > pts[i].n) up++; else if (pts[i + 1].n < pts[i].n) dn++; }
+      return { c: c, pts: pts, dir: up >= dn ? 1 : -1 };
+    });
+    return (e._pc = { o: o, chains: chains });
+  }
+  function prAt(e, ll) {
+    var k = prCalc(e), o = k.o, p = { x: (ll.lng - o.lon0) * o.kx, y: (ll.lat - o.lat0) * o.ky }, best = null;
+    k.chains.forEach(function (ch) { var pj = projectOn(ch.c, p); if (!best || pj.d < best.pj.d) best = { ch: ch, pj: pj }; });
+    if (!best || !best.ch.pts.length || best.pj.d > 60) return null;
+    var pts = best.ch.pts, s = best.pj.s, ref = null, i;
+    if (best.ch.dir === 1) { for (i = pts.length - 1; i >= 0; i--) if (pts[i].s <= s) { ref = pts[i]; break; } }
+    else { for (i = 0; i < pts.length; i++) if (pts[i].s >= s) { ref = pts[i]; break; } }
+    if (ref) return { n: ref.n, m: Math.round(Math.abs(s - ref.s)), before: false };
+    ref = best.ch.dir === 1 ? pts[0] : pts[pts.length - 1];   // en amont du premier PR connu
+    return { n: ref.n, m: Math.round(Math.abs(s - ref.s)), before: true };
+  }
+  function rdPr(f, ll) {
+    var e = rdAxes && rdAxes[f.properties.axe], r = e && ll ? prAt(e, ll) : null;
+    return r ? { txt: r.before ? "avant PR " + r.n + " (" + r.m + " m)" : r.n + "+" + r.m, r: r } : null;
+  }
+  function rdTip(f, ll) {
+    var p = f.properties, r = rdPr(f, ll);
+    return "<b>" + esc(shortRoute(p.axe)) + "</b>" + (r ? " · PR " + esc(r.txt) : "") + "<br><small>" + esc(p.site || "") + "</small>";
   }
   function qLocal(q, idx) {
     var routes = idx.filter(function (e) { return e.L === q.L && (!q.S || e.S.indexOf(q.S) === 0); });
